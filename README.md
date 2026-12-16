@@ -12,7 +12,7 @@ This repo turns runs from coding agents into training data. Each run is labeled 
 
 ## The numbers
 
-From `examples/gamed_runs.py`, 14 runs on 2 tasks, 7 attempts per task:
+From `t2t experiment`, 14 runs on 2 tasks, 7 attempts per task:
 
 - 10 of the 14 runs passed their tests. 4 of those 10 had gamed the tests: they fit the tested calls instead of solving the task.
 - Labeled by tests alone, the 10 passing runs became 10 training rows, 4 of them from gamed runs. Both preference pairs picked a gamed run as the chosen side.
@@ -26,29 +26,32 @@ From `examples/gamed_runs.py`, 14 runs on 2 tasks, 7 attempts per task:
   <img alt="Agent runs are labeled by their tests, then by a second check on hidden inputs. Runs that pass both become fine tuning rows and chosen preference samples; runs that fail the second check are kept out. 4 gamed runs pass the tests." src="docs/assets/flow-animated-light.svg" width="100%">
 </picture>
 
-1. `collector` records one record per attempt: the prompt, the tool calls, the final code, and the test result.
-2. Each run gets a quality score. Gates drop runs that failed, runs outside the length bounds, and duplicates, exact and structural (same code shape, different names), and cap the runs per task.
-3. `filter/second_check.py` runs a check the caller supplies on every run that passed its tests. A run the check fails is marked as failed. The original run is not changed.
-4. Runs still marked as passing become training rows. Each task with both a pass and a failure gives one preference pair: the best passing run as chosen, the worst failing run as rejected.
-5. A failed run can be rebuilt from a passing run on the same task, with the source run recorded (`filter/repair.py`). Rows can then be split by task type, ordered easy to hard, and mixed toward the task types with the lowest pass rates.
+1. `Recorder` appends one line per event as a run happens: the prompt, each tool call, then the final code and the test result. Secrets in the prompt and the tool calls are redacted before anything is written.
+2. Gates drop runs that failed, runs outside the length bounds, runs whose final code holds a secret, and exact duplicates, and cap the runs per task.
+3. `relabel` runs a check the caller supplies on every run that passed its tests. A run the check fails is marked as failed. The original run is not changed.
+4. Runs still marked as passing become fine-tuning rows. Each task with both a pass and a failure gives one preference pair: the best passing run as chosen, the worst failing run as rejected. Rows are written in the conversational formats TRL's SFT and DPO trainers read, and the validation split holds out whole tasks.
 
 ## Run it
 
-Python 3.10 or later, standard library only.
+Python 3.11 or later, no dependencies. No clone needed:
 
 ```bash
-python3 examples/gamed_runs.py       # the numbers above, end to end
-python3 examples/worked_example.py   # the full pipeline on 200 synthetic runs: 123 training rows, 37 preference pairs
-python3 examples/deep_dive.py        # scoring, structural dedup, repair, curriculum, mixing
-python3 -m pytest tests/             # 3 tests, including the second check on the real batch
+uvx --from git+https://github.com/pdj555/trajectory-to-training t2t experiment
 ```
 
-In `examples/deep_dive.py`, repair rebuilt 62 of 72 failed synthetic runs from a passing run on the same task and kept 2 more as near misses.
+On your own runs, recorded with `Recorder` or saved as one trajectory per line:
+
+```bash
+t2t build runs.jsonl --out data/ --check mytasks:check
+```
+
+That writes `sft.jsonl`, `sft_train.jsonl`, `sft_val.jsonl`, and `preference.jsonl`. `--check` names a function that takes a run and returns `(ok, reason)`.
+
+To work on it: `uv sync`, then `uv run pytest`.
 
 ## Limits
 
 - The 14 runs are small and were written by hand for this experiment. Both tasks were picked because their tests are easy to game.
-- The 200 run batches in the other two examples are synthetic. Their numbers describe the pipeline, not real agents.
 - The second check needs a reference solution, or some other check the caller trusts, and most real tasks do not ship one. It trusts that check completely, and nothing in the code guards against a wrong reference.
 - The check compares outputs for exact equality. A run that is right but returns its answer in a different shape fails the check.
 - No model has been trained on the output yet. Nothing here shows that cleaner data trains a better model.

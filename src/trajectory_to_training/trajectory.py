@@ -1,0 +1,106 @@
+"""The record: one agent attempt at one task, labeled by its test result."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+import uuid
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class ToolCall:
+    """One tool call inside a run."""
+
+    tool: str
+    arguments: dict
+    observation: str = ""
+    latency_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class Verification:
+    """The test result for a run's final code. This is the label."""
+
+    passed: bool
+    tests_passed: int
+    tests_total: int
+
+    @property
+    def pass_rate(self) -> float:
+        return self.tests_passed / self.tests_total if self.tests_total else 0.0
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+@dataclass
+class Trajectory:
+    """One run: the prompt, the tool calls, the final code, and the test result."""
+
+    task_id: str
+    task_type: str
+    prompt: str
+    steps: list[ToolCall] = field(default_factory=list)
+    final_code: str = ""
+    verification: Verification | None = None
+    model: str = ""
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_latency_ms: float = 0.0
+    trajectory_id: str = field(default_factory=_new_id)
+    created_at: float = field(default_factory=time.time)
+
+    @property
+    def passed(self) -> bool:
+        return self.verification is not None and self.verification.passed
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> Trajectory:
+        v = d.get("verification")
+        return cls(
+            task_id=d["task_id"],
+            task_type=d.get("task_type", "unknown"),
+            prompt=d["prompt"],
+            steps=[ToolCall(**s) for s in d.get("steps", [])],
+            final_code=d.get("final_code", ""),
+            verification=Verification(**v) if v else None,
+            model=d.get("model", ""),
+            prompt_tokens=d.get("prompt_tokens", 0),
+            completion_tokens=d.get("completion_tokens", 0),
+            total_latency_ms=d.get("total_latency_ms", 0.0),
+            trajectory_id=d.get("trajectory_id") or _new_id(),
+            created_at=d.get("created_at", 0.0),
+        )
+
+    def code_hash(self) -> str:
+        """Hash of the final code without blank lines, comment lines, or trailing spaces."""
+        lines = (line.rstrip() for line in self.final_code.strip().splitlines())
+        kept = "\n".join(ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#"))
+        return hashlib.sha256(kept.encode()).hexdigest()[:16]
+
+
+def save(trajectories: Iterable[Trajectory], path: str | Path) -> None:
+    """Write one trajectory per line."""
+    with open(path, "w", encoding="utf-8") as f:
+        for t in trajectories:
+            f.write(json.dumps(t.to_dict()) + "\n")
+
+
+def load(path: str | Path) -> list[Trajectory]:
+    """Read trajectories from a file of trajectory lines or from a Recorder log."""
+    from .recorder import Recorder
+
+    with open(path, encoding="utf-8") as f:
+        first = next((line for line in f if line.strip()), "")
+    if first and "event" in json.loads(first):
+        return Recorder.load(path)
+    with open(path, encoding="utf-8") as f:
+        return [Trajectory.from_dict(json.loads(line)) for line in f if line.strip()]
