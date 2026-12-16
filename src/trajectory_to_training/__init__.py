@@ -1,6 +1,6 @@
 """Turn coding-agent runs into training data, with a second check that drops runs that gamed their tests."""
 
-from .check import Check, Relabeled, relabel
+from .check import Check, HiddenInputs, Relabeled, Spec, relabel
 from .gates import Gate, run_all
 from .recorder import Recorder
 from .rows import preference_rows, sft_rows, split, write_jsonl
@@ -10,8 +10,10 @@ from .trajectory import ToolCall, Trajectory, Verification, load, save
 __all__ = [
     "Check",
     "Gate",
+    "HiddenInputs",
     "Recorder",
     "Relabeled",
+    "Spec",
     "ToolCall",
     "Trajectory",
     "Verification",
