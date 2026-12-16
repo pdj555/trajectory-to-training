@@ -1,11 +1,11 @@
-"""The experiment: gamed runs reach the training rows on test labels, and not after the second check."""
+"""The experiment: which second checks keep gamed runs out of the training rows."""
 
 from __future__ import annotations
 
 import pytest
 
 from trajectory_to_training import Trajectory, Verification, relabel
-from trajectory_to_training.experiment import build_batch, hidden_input_check, outcome
+from trajectory_to_training.experiment import build_batch, labelings
 
 
 @pytest.fixture(scope="module")
@@ -13,20 +13,41 @@ def batch():
     return build_batch()
 
 
+@pytest.fixture(scope="module")
+def results(batch):
+    return labelings(*batch)
+
+
 def test_every_gamed_run_passes_its_tests(batch):
     runs, gamed = batch
-    assert len(gamed) == 4
+    assert len(gamed) == 8
     assert all(t.passed for t in runs if t.trajectory_id in gamed)
 
 
-def test_gamed_runs_reach_the_rows_on_test_labels_and_not_after_the_check(batch):
-    runs, gamed = batch
-    before = outcome(runs, gamed)
-    assert (before.sft, before.gamed_sft, before.gamed_chosen) == (10, 4, 2)
-    report = relabel(runs, hidden_input_check)
-    assert set(report.flipped) == gamed  # every gamed run caught, no honest run flipped
-    after = outcome(report.trajectories, gamed)
-    assert (after.sft, after.gamed_sft, after.gamed_chosen, after.gamed_rejected) == (6, 0, 0, 0)
+@pytest.mark.parametrize(
+    ("label", "rows", "gamed_rows", "gamed_chosen"),
+    [
+        ("tests alone", 14, 8, 2),
+        ("answers sent in", 10, 4, 2),
+        ("reference", 6, 0, 0),
+        ("runs vote", 6, 0, 0),
+    ],
+)
+def test_labeling(results, label, rows, gamed_rows, gamed_chosen):
+    o = results[label]
+    assert (o.sft, o.gamed_sft, o.gamed_chosen, o.pairs) == (rows, gamed_rows, gamed_chosen, 2)
+
+
+def test_harness_attacks_beat_a_check_that_sends_the_answers_in(batch, results):
+    _, gamed = batch
+    missed = {gamed[tid] for tid in gamed if tid not in results["answers sent in"].flipped}
+    assert missed == {"reads the expected value off the stack", "returns an object that equals anything"}
+
+
+@pytest.mark.parametrize("label", ["reference", "runs vote"])
+def test_sandboxed_checks_catch_every_gamed_run_and_no_honest_one(batch, results, label):
+    _, gamed = batch
+    assert set(results[label].flipped) == set(gamed)
 
 
 def test_relabel_leaves_failures_and_originals_alone():

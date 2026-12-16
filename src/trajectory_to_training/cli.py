@@ -1,18 +1,24 @@
 """t2t: build training rows from recorded runs, or rerun the experiment.
 
-t2t build runs.jsonl --out data/     # gates, then sft, preference, train and val files
-t2t experiment                       # the gamed-runs experiment, end to end
+t2t build runs.jsonl --out data/                      # gates, then sft, preference, train, val
+t2t build runs.jsonl --hidden hidden.json --out data/  # relabel gamed runs first
+t2t experiment                                        # the gamed-runs experiment, end to end
+
+hidden.json maps each task id to the function its runs define, inputs the tests never use,
+and a reference solution if there is one:
+    {"split-cents": {"name": "split_cents", "inputs": [[7, 3], [0, 4]], "reference": "def ..."}}
 """
 
 from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import sys
 from pathlib import Path
 
 from . import experiment, gates, rows
-from .check import Check, relabel
+from .check import Check, HiddenInputs, Spec, relabel
 from .scrub import scrub_step, scrub_text
 from .trajectory import load
 
@@ -26,13 +32,31 @@ def _load_check(spec: str) -> Check:
     return getattr(importlib.import_module(module_name), attr)
 
 
+def _load_specs(path: str) -> dict[str, Spec]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        return {
+            task: Spec(s["name"], [tuple(a) for a in s["inputs"]], s.get("reference"))
+            for task, s in raw.items()
+        }
+    except (AttributeError, KeyError, TypeError) as e:
+        raise SystemExit(f"{path}: each task wants a name and a list of input lists ({e!r})") from None
+
+
 def build(args: argparse.Namespace) -> int:
     runs = load(args.runs)
     for t in runs:  # logs from other tools never passed the gate; scrubbing is idempotent
         t.prompt = scrub_text(t.prompt)
         t.steps = [scrub_step(s) for s in t.steps]
-    if args.check:
-        report = relabel(runs, _load_check(args.check))
+    check: Check | None = None
+    if args.hidden:
+        check = HiddenInputs(runs, _load_specs(args.hidden))
+        for task, why in check.abstained.items():
+            print(f"second check abstained on {task}: {why}")
+    elif args.check:
+        check = _load_check(args.check)
+    if check:
+        report = relabel(runs, check)
         runs = report.trajectories
         print(
             f"second check: {report.checked} passing runs checked, {len(report.flipped)} relabeled as failed"
@@ -66,7 +90,11 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("build", help="training rows from a run log")
     b.add_argument("runs", help="a Recorder log or a file of trajectory lines")
     b.add_argument("--out", default="data", help="output directory (default: data)")
-    b.add_argument("--check", metavar="MODULE:FUNCTION", help="second check to run on passing runs")
+    second = b.add_mutually_exclusive_group()
+    second.add_argument(
+        "--hidden", metavar="FILE", help="hidden inputs per task: relabel runs that fail them"
+    )
+    second.add_argument("--check", metavar="MODULE:FUNCTION", help="your own second check instead")
     b.add_argument("--trace", action="store_true", help="put the tool calls before the code in completions")
     b.add_argument("--val", type=float, default=0.2, help="fraction of tasks held out (default: 0.2)")
     b.add_argument("--max-steps", type=int, default=50)

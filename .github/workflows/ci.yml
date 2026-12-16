@@ -54,9 +54,12 @@ jobs:
         run: |
           mkdir empty && cd empty
           uvx --from "git+https://github.com/${REPO}@${REF}" t2t experiment | tee out.txt
-          grep -Fx "14 runs, 10 pass their tests, 4 of those are gamed" out.txt
-          grep -Fx "  fine-tuning rows: 10 (4 from gamed runs)" out.txt
-          grep -Fx "  fine-tuning rows: 6 (0 from gamed runs)" out.txt
+          grep -Fx "18 runs, 14 pass their tests, 8 of those are gamed" out.txt
+          grep -Fx "tests alone                           14      8   2 of 2" out.txt
+          grep -Fx "hidden inputs, answers sent in        10      4   2 of 2" out.txt
+          grep -Fx "hidden inputs, reference               6      0   0 of 2" out.txt
+          grep -Fx "hidden inputs, runs vote               6      0   0 of 2" out.txt
+          grep -Fx "honest runs relabeled by any check: 0" out.txt
 
   package:
     runs-on: ubuntu-latest
