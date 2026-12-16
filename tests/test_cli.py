@@ -63,8 +63,30 @@ def test_build_runs_a_second_check_from_a_module(tmp_path, monkeypatch, capsys):
     assert "cheat" not in (tmp_path / "data" / "sft.jsonl").read_text()
 
 
+def test_build_relabels_runs_that_fail_hidden_inputs(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    log = tmp_path / "runs.jsonl"
+    recorder = Recorder(log)
+    attempts = {
+        "x * 2": True,
+        "x + x": True,
+        "4 if x == 2 else x": True,  # fits the one test, f(2) == 4
+        "x": False,
+    }
+    for body, passed in attempts.items():
+        run = recorder.open("double", "feature", "double x")
+        run.steps.append(ToolCall("edit", {}))
+        recorder.close(run, f"def f(x):\n    return {body}\n", Verification(passed, int(passed), 1))
+    hidden = {"double": {"name": "f", "inputs": [[i] for i in range(6)]}}
+    (tmp_path / "hidden.json").write_text(json.dumps(hidden))
+
+    assert main(["build", str(log), "--hidden", "hidden.json"]) == 0
+    assert "3 passing runs checked, 1 relabeled as failed" in capsys.readouterr().out
+    assert "4 if x == 2" not in (tmp_path / "data" / "sft.jsonl").read_text()
+
+
 def test_experiment_prints_the_headline(capsys):
     assert main(["experiment"]) == 0
     out = capsys.readouterr().out
-    assert "  fine-tuning rows: 10 (4 from gamed runs)" in out
-    assert "  fine-tuning rows: 6 (0 from gamed runs)" in out
+    assert "18 runs, 14 pass their tests, 8 of those are gamed" in out
+    assert "honest runs relabeled by any check: 0" in out
