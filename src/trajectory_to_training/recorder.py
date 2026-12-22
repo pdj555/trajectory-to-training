@@ -15,7 +15,7 @@ import json
 from dataclasses import asdict
 from pathlib import Path
 
-from .scrub import scrub_step, scrub_text
+from .scrub import find, scrub_step, scrub_text
 from .trajectory import ToolCall, Trajectory, Verification
 
 
@@ -33,14 +33,25 @@ class Recorder:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
 
-    def open(self, task_id: str, task_type: str, prompt: str, model: str = "") -> Trajectory:
-        run = Trajectory(task_id=task_id, task_type=task_type, prompt=scrub_text(prompt), model=model)
+    def open(
+        self, task_id: str, task_type: str, prompt: str, model: str = "", *, task_family: str = ""
+    ) -> Trajectory:
+        if find(task_family):
+            raise ValueError("task family contains a secret")
+        run = Trajectory(
+            task_id=task_id,
+            task_type=task_type,
+            prompt=scrub_text(prompt),
+            model=model,
+            task_family=task_family,
+        )
         self._append(
             {
                 "event": "open",
                 "trajectory_id": run.trajectory_id,
                 "task_id": run.task_id,
                 "task_type": run.task_type,
+                "task_family": run.task_family,
                 "prompt": run.prompt,
                 "model": run.model,
                 "created_at": run.created_at,
@@ -95,31 +106,41 @@ class Recorder:
         A closed run folds to its closing record. A run that never closed folds from its
         open event and the steps logged before the file ends, with no test result.
         """
-        order: list[str] = []
-        runs: dict[str, Trajectory] = {}
         with open(path, encoding="utf-8") as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                event = json.loads(line)
-                kind, run_id = event.get("event"), event.get("trajectory_id")
-                if kind == "open":
-                    runs[run_id] = Trajectory(
-                        task_id=event["task_id"],
-                        task_type=event.get("task_type", "unknown"),
-                        prompt=event["prompt"],
-                        model=event.get("model", ""),
-                        trajectory_id=run_id,
-                        created_at=event.get("created_at", 0.0),
-                    )
-                    order.append(run_id)
-                elif kind == "step" and run_id in runs:
-                    runs[run_id].steps.append(ToolCall(**event["step"]))
-                elif kind == "close":
-                    runs[run_id] = Trajectory.from_dict(event["trajectory"])
-                    if run_id not in order:
-                        order.append(run_id)
-        return [runs[run_id] for run_id in order]
+            return Recorder.fold([json.loads(line) for line in f if line.strip()])
+
+    @staticmethod
+    def fold(events: list[dict]) -> list[Trajectory]:
+        runs: dict[str, Trajectory] = {}
+        closed: set[str] = set()
+        for event in events:
+            kind, run_id = event.get("event"), event.get("trajectory_id")
+            if not isinstance(run_id, str) or not run_id.strip() or run_id in closed:
+                raise ValueError("missing or already closed trajectory ID")
+            if kind == "open" and run_id not in runs:
+                runs[run_id] = Trajectory(
+                    task_id=event["task_id"],
+                    task_type=event.get("task_type", "unknown"),
+                    task_family=event.get("task_family", ""),
+                    prompt=event["prompt"],
+                    model=event.get("model", ""),
+                    trajectory_id=run_id,
+                    created_at=event.get("created_at", 0.0),
+                )
+            elif kind == "step" and run_id in runs:
+                runs[run_id].steps.append(ToolCall(**event["step"]))
+            elif kind == "close":
+                run = Trajectory.from_dict(event["trajectory"])
+                start = runs.get(run_id)
+                if run_id != run.trajectory_id or (
+                    start and (run.task_id != start.task_id or run.task_family != start.task_family)
+                ):
+                    raise ValueError("close does not match the recorded run")
+                runs[run_id] = run
+                closed.add(run_id)
+            else:
+                raise ValueError("unexpected recorder event or duplicate open")
+        return list(runs.values())
 
     def _append(self, event: dict) -> None:
         with self.path.open("a", encoding="utf-8") as f:

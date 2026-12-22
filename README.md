@@ -52,17 +52,35 @@ t2t build runs.jsonl --hidden hidden.json --out data/
 {"split-cents": {"name": "split_cents", "inputs": [[7, 3], [0, 4], [119, 8]], "reference": "def split_cents(total, parts): ..."}}
 ```
 
-That writes `sft.jsonl`, `sft_train.jsonl`, `sft_val.jsonl`, and `preference.jsonl`. Without either check flag, the build uses test labels alone.
+Use a fresh output directory. The build refuses to replace existing files or publish an empty batch. Without either check flag it uses recorded test labels alone.
 
-With `--hidden`, a missing spec, empty input list, inconclusive vote or timeout withholds affected passes. A broken reference or duplicate trajectory ID in the loaded batch stops the checked build before export. For a custom `--check module:function`, return `(verdict, reason)` with a string reason. Use `True` to accept, `False` to reject or `None` to abstain. Exceptions stop the build. The CLI counts decided and withheld passes separately. In Python, `report.withheld` maps run IDs to reasons.
+With `--hidden`, a missing spec, empty input list, inconclusive vote or timeout withholds affected passes. A broken reference or duplicate trajectory ID in the loaded batch stops the checked build before export. For a custom `--check module:function`, use a Python function with available source. Leave the run unchanged and return `(verdict, reason)` with a string reason. Use `True` to accept, `False` to reject or `None` to abstain. Exceptions stop the build. The CLI counts decided and withheld passes separately. In Python, `report.withheld` maps run IDs to reasons.
 
-To work on it: `uv sync`, then `uv run pytest`.
+## Which files should I train on?
+
+| Use | Fine-tuning | Preferences |
+| --- | --- | --- |
+| Train | `sft_train.jsonl` | `preference.jsonl` |
+| Validate | `sft_val.jsonl` | `preference_val.jsonl` |
+
+**Change for existing users.** Both `sft.jsonl` and `preference.jsonl` now contain training examples only. `sft.jsonl` duplicates `sft_train.jsonl`. Use just one. Pass `--val 0` to keep all eligible examples in training.
+
+[Ten task IDs once split 8/2](docs/research.md#ten-ids-one-task). They shared one prompt and one solution template. Both validation tasks were in the preference file. They now stay together.
+
+Set the same `task_family` on related trajectory records or pass it to `Recorder.open`. The build joins tasks that share a family, a prompt after case and whitespace normalization, or a code template on **either** side of a pair or in fine-tuning. Links count transitively. In Python, call `split(sft + pairs)` once on generated rows.
+
+`--val` targets a fraction of families (default 0.2). With a positive fraction, each format gets training and validation data when it has at least two independent families. A single family stays in training. Check counts before evaluating.
+
+`manifest.json` records the split by task, each run's decision, build options, Python version and SHA-256 digests of the package sources, run log, reviewer inputs or custom function, final programs and output files. Keep the original inputs for replay. A missing run ID on a plain trajectory line is derived from its contents. Duplicate IDs stop the build. No input file is rewritten.
+
+To work on it, run `uv sync`, then `uv run pytest`.
 
 ## Limits
 
 - The 18 runs are small and were written by hand for this experiment. Both tasks were picked because their tests are easy to game.
 - A vote needs two or more structurally distinct programs and a clear lead. They can agree on a wrong answer. A reference can also be wrong.
-- The fine-tuning split groups by task ID. Different IDs can share a prompt or code template. The default split rounds to zero validation tasks on this two-task batch. The preference file includes all tasks.
+- Template matching uses Python syntax before traces are added. Renamed variables match. Changed constants, paraphrases and different algorithms can escape detection. Shared boilerplate can join unrelated tasks. Mark known variants with `task_family`.
+- Grouping applies within one build. New links and small batches can change assignments. Build both formats together and retain the manifest. A custom check can depend on external state that the manifest cannot capture.
 - Runs must define a pure function that takes and returns plain values and needs only the standard library. An interpreter and an audit hook do not contain untrusted code. Use external isolation for execution.
 - Outputs are compared for exact equality. A run that is right but returns its answer in a different shape fails the check.
 - `t2t experiment` measures which rows survive. It trains no model and measures no change in coding ability.

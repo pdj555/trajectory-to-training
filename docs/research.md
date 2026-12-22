@@ -76,9 +76,24 @@ Keep the first honest program per task and all the gamed and failing runs. Both 
 | Vote with abstentions withheld | 10 | 0 | 0 | 0 | 0 |
 | Reference supplied | 0 | 2 | 0 | 2 | 0 |
 
-The empty vote export costs two honest rows. Only the reference recovers them in this comparison. An abstention clears the returned verification so a withheld run cannot become a rejected example either. The original test result stays in the source log.
+Withholding every pass costs two honest rows. The CLI stops before writing an empty batch. Only the reference recovers them in this comparison. An abstention clears the returned verification so a withheld run cannot become a rejected example either. The original test result stays in the source log.
 
 Run `uv run pytest tests/test_experiment.py -k one_honest` for the vote and reference controls. The CLI test in `tests/test_cli.py` also exercises a tied vote alongside a task with a usable reference.
+
+## Ten IDs, one task
+
+Give ten tasks the same prompt, “Double the argument.” Each passing function returns `x + x` with a different argument name. Each failing function returns its argument. The [old split](https://github.com/pdj555/trajectory-to-training/blob/ef995d63a9aec3a61304f4686de4afd1dc1409e9/src/trajectory_to_training/rows.py#L89-L105) kept task IDs apart. Both validation tasks still appeared in [training preferences](https://github.com/pdj555/trajectory-to-training/blob/ef995d63a9aec3a61304f4686de4afd1dc1409e9/src/trajectory_to_training/cli.py#L68-L83).
+
+| Same ten tasks | Training rows | Validation rows | Validation tasks in training pairs |
+| --- | ---: | ---: | ---: |
+| Task ID only | 8 | 2 | 2 |
+| Shared family split | 10 | 0 | 0 |
+
+There is no independent holdout here. The build says so. On the two tasks in the experiment, a reference or decisive vote leaves three honest rows and one preference pair per side.
+
+The split uses the same structural key as the vote. Code that fails to parse falls back to the existing text hash. The build links matches across all exported rows before splitting. It hashes each group name with seed 42, assigning families shared by both formats first. When the target is one family or less, the lowest hash wins the holdout if two families are available. Larger batches use a hash threshold with a fallback for an empty side. Uneven family sizes can produce uneven row counts.
+
+Run `uv run pytest tests/test_families.py` for the aliases, a chain of matches through a rejected program, and the file and decision checks. These controls test for [contamination](https://openai.com/index/trustworthy-third-party-evaluations-foundations/) through the matches above. They cannot establish semantic independence.
 
 ## Where it breaks
 

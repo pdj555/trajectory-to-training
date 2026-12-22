@@ -13,14 +13,16 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import inspect
 import json
+import marshal
 import sys
+from copy import deepcopy
 from pathlib import Path
 
-from . import experiment, gates, rows
+from . import experiment, export, gates, rows
 from .check import Check, HiddenInputs, Spec, relabel
-from .scrub import scrub_step, scrub_text
-from .trajectory import load
+from .trajectory import from_jsonl
 
 
 def _load_check(spec: str) -> Check:
@@ -29,14 +31,11 @@ def _load_check(spec: str) -> Check:
     if not module_name or not attr:
         raise SystemExit(f"--check wants module:function, got {spec!r}")
     sys.path.insert(0, str(Path.cwd()))
-    check = getattr(importlib.import_module(module_name), attr)
-    if not callable(check):
-        raise SystemExit(f"--check needs a callable, got {spec!r}")
-    return check
+    return getattr(importlib.import_module(module_name), attr)
 
 
-def _load_specs(path: str) -> dict[str, Spec]:
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+def _load_specs(path: str, data: bytes) -> dict[str, Spec]:
+    raw = json.loads(data)
     try:
         return {
             task: Spec(s["name"], [tuple(a) for a in s["inputs"]], s.get("reference"))
@@ -47,19 +46,42 @@ def _load_specs(path: str) -> dict[str, Spec]:
 
 
 def build(args: argparse.Namespace) -> int:
-    runs = load(args.runs)
-    for t in runs:  # logs from other tools never passed the gate; scrubbing is idempotent
-        t.prompt = scrub_text(t.prompt)
-        t.steps = [scrub_step(s) for s in t.steps]
+    out = Path(args.out)
+    if out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir()))):
+        raise SystemExit("choose a fresh --out directory, existing files are unchanged")
+    if not 0 <= args.val < 1:
+        raise SystemExit("--val must be in [0, 1)")
+    data = Path(args.runs).read_bytes()
+    original = runs = from_jsonl(data)
+    export.prepare(runs)
+    report = None
+    reviewer = {"mode": "tests"}
     check: Check | None = None
     if args.hidden is not None:
-        check = HiddenInputs(runs, _load_specs(args.hidden))
+        hidden = Path(args.hidden).read_bytes()
+        reviewer = {"mode": "hidden", "spec_sha256": export.digest(hidden)}
+        check = HiddenInputs(runs, _load_specs(args.hidden, hidden))
         for task, why in check.abstained.items():
             print(f"second check abstained on {task}: {why}")
     elif args.check is not None:
         check = _load_check(args.check)
+        if not inspect.isfunction(check):
+            raise SystemExit("--check requires a Python function")
+        source = inspect.getsourcefile(check)
+        if not source:
+            raise SystemExit("--check requires a Python function with available source")
+        reviewer = {
+            "mode": "custom",
+            "name": args.check,
+            "source_sha256": export.digest(Path(source).read_bytes()),
+            "code_sha256": export.digest(marshal.dumps(check.__code__.replace(co_filename=""))),
+        }
+        # A reviewer must not change the identity, label or program it is reviewing.
+        original = deepcopy(runs)
     if check is not None:
         report = relabel(runs, check)
+        if original != runs:
+            raise ValueError("reviewer modified the input runs")
         runs = report.trajectories
         print(
             f"second check: {report.checked} passing runs checked, "
@@ -75,16 +97,14 @@ def build(args: argparse.Namespace) -> int:
     sft = rows.sft_rows(kept, include_trace=args.trace)
     labeled = gates.by_secrets(gates.by_verification(runs, keep_failures=True).kept).kept
     pairs = rows.preference_rows(labeled)
-    train, val = rows.split(sft, val_fraction=args.val)
-
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
-    rows.write_jsonl(sft, out / "sft.jsonl")
-    rows.write_jsonl(train, out / "sft_train.jsonl")
-    rows.write_jsonl(val, out / "sft_val.jsonl")
-    rows.write_jsonl(pairs, out / "preference.jsonl")
-    print(f"{len(sft)} fine-tuning rows ({len(train)} train, {len(val)} val), {len(pairs)} preference pairs")
-    print(f"wrote {out}/sft.jsonl, sft_train.jsonl, sft_val.jsonl, preference.jsonl")
+    manifest = export.receipt(data, original, reviewer, report)
+    manifest["options"] = {
+        "trace": args.trace,
+        "val": args.val,
+        "max_steps": args.max_steps,
+        "max_per_task": args.max_per_task,
+    }
+    export.publish(out, sft, pairs, args.val, manifest)
     return 0
 
 
@@ -94,14 +114,16 @@ def main(argv: list[str] | None = None) -> int:
 
     b = sub.add_parser("build", help="training rows from a run log")
     b.add_argument("runs", help="a Recorder log or a file of trajectory lines")
-    b.add_argument("--out", default="data", help="output directory (default: data)")
+    b.add_argument("--out", default="data", help="fresh output directory (default: data)")
     second = b.add_mutually_exclusive_group()
     second.add_argument(
         "--hidden", metavar="FILE", help="hidden inputs per task (withhold passes without a verdict)"
     )
     second.add_argument("--check", metavar="MODULE:FUNCTION", help="your own second check instead")
     b.add_argument("--trace", action="store_true", help="put the tool calls before the code in completions")
-    b.add_argument("--val", type=float, default=0.2, help="fraction of tasks held out (default: 0.2)")
+    b.add_argument(
+        "--val", type=float, default=0.2, help="target fraction of families held out (default: 0.2)"
+    )
     b.add_argument("--max-steps", type=int, default=50)
     b.add_argument("--max-per-task", type=int, default=10)
     b.set_defaults(run=build)

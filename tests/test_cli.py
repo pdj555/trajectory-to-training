@@ -27,9 +27,18 @@ def test_build_writes_trl_ready_files_and_keeps_secrets_out(tmp_path, capsys):
     assert "secrets      kept     4  removed     1" in out
 
     files = {p.name: p.read_text() for p in (tmp_path / "data").iterdir()}
-    assert sorted(files) == ["preference.jsonl", "sft.jsonl", "sft_train.jsonl", "sft_val.jsonl"]
+    assert sorted(files) == [
+        "manifest.json",
+        "preference.jsonl",
+        "preference_val.jsonl",
+        "sft.jsonl",
+        "sft_train.jsonl",
+        "sft_val.jsonl",
+    ]
     assert all(KEY not in text for text in files.values())
-    sft = [json.loads(line) for line in files["sft.jsonl"].splitlines()]
+    assert files["sft.jsonl"] == files["sft_train.jsonl"]
+    assert files["sft_val.jsonl"]
+    sft = [json.loads(line) for line in (files["sft.jsonl"] + files["sft_val.jsonl"]).splitlines()]
     assert len(sft) == 4
     assert sft[0]["completion"][0]["content"].startswith("[step 1] shell(cmd='env')")
     pairs = [json.loads(line) for line in files["preference.jsonl"].splitlines()]
@@ -130,8 +139,9 @@ def test_custom_check_error_string_is_not_an_approval(tmp_path, monkeypatch):
     t = recorder.open("t", "feature", "p")
     recorder.emit(t, tool="edit")
     recorder.close(t, "x = 1", Verification(True, 1, 1))
-    assert main(["build", "runs.jsonl", "--check", "review:check"]) == 0
-    assert (tmp_path / "data" / "sft.jsonl").read_text() == ""
+    with pytest.raises(SystemExit, match="no usable training examples"):
+        main(["build", "runs.jsonl", "--check", "review:check"])
+    assert not (tmp_path / "data").exists()
 
 
 @pytest.mark.parametrize(

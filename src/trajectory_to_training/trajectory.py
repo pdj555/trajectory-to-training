@@ -54,6 +54,7 @@ class Trajectory:
     total_latency_ms: float = 0.0
     trajectory_id: str = field(default_factory=_new_id)
     created_at: float = field(default_factory=time.time)
+    task_family: str = ""
 
     @property
     def passed(self) -> bool:
@@ -65,18 +66,23 @@ class Trajectory:
     @classmethod
     def from_dict(cls, d: dict) -> Trajectory:
         v = d.get("verification")
+        run_id = d.get("trajectory_id")
+        if run_id is None:  # Legacy trajectory lines have no persisted ID.
+            record = json.dumps(d, sort_keys=True, separators=(",", ":")).encode()
+            run_id = "derived-" + hashlib.sha256(record).hexdigest()
         return cls(
             task_id=d["task_id"],
             task_type=d.get("task_type", "unknown"),
             prompt=d["prompt"],
             steps=[ToolCall(**s) for s in d.get("steps", [])],
             final_code=d.get("final_code", ""),
-            verification=Verification(**v) if v else None,
+            verification=Verification(**v) if v is not None else None,
             model=d.get("model", ""),
             prompt_tokens=d.get("prompt_tokens", 0),
             completion_tokens=d.get("completion_tokens", 0),
             total_latency_ms=d.get("total_latency_ms", 0.0),
-            trajectory_id=d.get("trajectory_id") or _new_id(),
+            trajectory_id=run_id,
+            task_family=d.get("task_family", ""),
             created_at=d.get("created_at", 0.0),
         )
 
@@ -96,11 +102,14 @@ def save(trajectories: Iterable[Trajectory], path: str | Path) -> None:
 
 def load(path: str | Path) -> list[Trajectory]:
     """Read trajectories from a file of trajectory lines or from a Recorder log."""
+    return from_jsonl(Path(path).read_bytes())
+
+
+def from_jsonl(data: bytes) -> list[Trajectory]:
+    """Parse the same snapshot that the build fingerprints."""
     from .recorder import Recorder
 
-    with open(path, encoding="utf-8") as f:
-        first = next((line for line in f if line.strip()), "")
-    if first and "event" in json.loads(first):
-        return Recorder.load(path)
-    with open(path, encoding="utf-8") as f:
-        return [Trajectory.from_dict(json.loads(line)) for line in f if line.strip()]
+    records = [json.loads(line) for line in data.splitlines() if line.strip()]
+    if any("event" in record for record in records):
+        return Recorder.fold(records)
+    return [Trajectory.from_dict(record) for record in records]
