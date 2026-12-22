@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
-from trajectory_to_training import Trajectory, Verification, relabel
+from trajectory_to_training import Trajectory, Verification, preference_rows, relabel, sft_rows
 from trajectory_to_training.check import HiddenInputs, Spec
 
 RIGHT = "def f(x):\n    return x * 2\n"
@@ -52,21 +54,72 @@ def test_renamed_copies_get_one_vote():
     [[RIGHT, WRONG], [RIGHT, ALSO_RIGHT, WRONG, WRONG_TOO]],
     ids=["no group has two votes", "two groups tie"],
 )
-def test_no_clear_winner_means_abstain_and_keep_the_labels(codes):
+def test_no_clear_winner_withholds_every_pass_without_relabeling_it_as_a_failure(codes):
     runs = [run(c) for c in codes]
     check = HiddenInputs(runs, {"t": SPEC})
-    assert relabel(runs, check).flipped == {}
+    report = relabel(runs, check)
+    assert report.checked == 0
+    assert report.flipped == {}
+    assert set(report.withheld) == {t.trajectory_id for t in runs}
+    assert all(t.verification is None for t in report.trajectories)
+    assert all(t.passed for t in runs)
     assert list(check.abstained) == ["t"]
 
 
-def test_failures_and_tasks_without_a_spec_pass_through():
+def test_failures_pass_through_and_missing_specs_withhold_only_uncovered_passes():
     runs = [run(WRONG, passed=False), run(WRONG, task="other"), run(RIGHT), run(ALSO_RIGHT)]
     report = relabel(runs, HiddenInputs(runs, {"t": SPEC}))
-    assert report.checked == 3
+    assert report.checked == 2
+    assert report.trajectories[0] is runs[0]
+    assert report.withheld == {runs[1].trajectory_id: "missing spec"}
+    assert [r["trajectory_id"] for r in sft_rows(report.trajectories)] == [t.trajectory_id for t in runs[2:]]
     assert report.flipped == {}
 
 
-def test_a_run_with_no_outputs_fails():
+def test_a_timeout_cannot_supply_a_negative_example():
     runs = [run(RIGHT), run(ALSO_RIGHT), run("def f(x):\n    while True:\n        pass\n")]
     report = relabel(runs, HiddenInputs(runs, {"t": SPEC}, timeout=2))
-    assert report.flipped[runs[2].trajectory_id].startswith("no outputs on hidden inputs: timed out")
+    assert not preference_rows(report.trajectories)
+    assert report.withheld[runs[2].trajectory_id].startswith("no outputs on hidden inputs: timed out")
+
+
+def test_edited_and_unseen_runs_cannot_borrow_checked_outputs():
+    t = run(RIGHT)
+    check = HiddenInputs([t], {"t": Spec("f", [(3,)], RIGHT)})
+    assert check(replace(t)) == (True, "")
+    assert check(run(RIGHT))[0] is None
+    t.final_code = WRONG
+    assert check(t)[0] is None
+
+
+def test_duplicate_ids_cannot_share_a_verdict():
+    t = run(RIGHT)
+    runs = [replace(t, final_code=WRONG), t]
+    with pytest.raises(ValueError, match="unique trajectory IDs"):
+        relabel(runs, HiddenInputs(runs, {"t": Spec("f", [(3,)], RIGHT)}))
+
+
+@pytest.mark.parametrize("reference", ["def f(x): return 1 // x", "def f(x): return [object()]"])
+def test_reference_errors_are_never_answers(reference):
+    with pytest.raises(ValueError, match="reference for t"):
+        HiddenInputs([run(reference)], {"t": Spec("f", SPEC.inputs, reference)})
+
+
+def test_matching_exceptions_do_not_vote():
+    runs = [run("def f(x): return 1 // x"), run("def f(x): return 2 // (2 * x)")]
+    report = relabel(runs, HiddenInputs(runs, {"t": Spec("f", [(0,)])}))
+    assert len(report.withheld) == 2
+
+
+def test_error_shaped_dictionary_is_still_a_valid_return_value():
+    code = "def f(x): return {'__raised__': 'ValueError'}"
+    t = run(code)
+    assert HiddenInputs([t], {"t": Spec("f", [(1,)], code)})(t) == (True, "")
+
+
+def test_review_abstention_never_becomes_a_rejection():
+    good, unknown = run(RIGHT), run(WRONG)
+    report = relabel([good, unknown], lambda t: (True, "") if t is good else (None, "inconclusive"))
+    assert report.withheld == {unknown.trajectory_id: "inconclusive"}
+    assert not preference_rows(report.trajectories)
+    assert [r["trajectory_id"] for r in sft_rows(report.trajectories)] == [good.trajectory_id]

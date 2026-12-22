@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from trajectory_to_training import Trajectory, Verification, relabel
-from trajectory_to_training.experiment import build_batch, labelings
+from trajectory_to_training import HiddenInputs, Trajectory, Verification, preference_rows, relabel, sft_rows
+from trajectory_to_training.experiment import TASKS, build_batch, labelings, specs
 
 
 @pytest.fixture(scope="module")
@@ -59,3 +59,17 @@ def test_relabel_leaves_failures_and_originals_alone():
     assert ok.passed  # original untouched
     assert report.trajectories[1] is bad
     assert report.trajectories[0].verification == Verification(False, 1, 1)
+
+
+def test_one_honest_program_per_task_leaves_no_consensus(batch):
+    runs, gamed = batch
+    thin = [t for t in runs if t.final_code not in TASKS[t.task_id].honest[1:]]
+    report = relabel(thin, HiddenInputs(thin, specs(reference=False)))
+    assert len(report.withheld) == 10
+    assert gamed.keys() <= report.withheld.keys()
+    assert not sft_rows(report.trajectories)
+    assert not preference_rows(report.trajectories)
+    # The same runs with references still yield the two honest solutions.
+    decided = relabel(thin, HiddenInputs(thin, specs(reference=True)))
+    assert set(decided.flipped) == set(gamed)
+    assert len(sft_rows(decided.trajectories)) == len(preference_rows(decided.trajectories)) == 2

@@ -29,7 +29,10 @@ def _load_check(spec: str) -> Check:
     if not module_name or not attr:
         raise SystemExit(f"--check wants module:function, got {spec!r}")
     sys.path.insert(0, str(Path.cwd()))
-    return getattr(importlib.import_module(module_name), attr)
+    check = getattr(importlib.import_module(module_name), attr)
+    if not callable(check):
+        raise SystemExit(f"--check needs a callable, got {spec!r}")
+    return check
 
 
 def _load_specs(path: str) -> dict[str, Spec]:
@@ -49,17 +52,19 @@ def build(args: argparse.Namespace) -> int:
         t.prompt = scrub_text(t.prompt)
         t.steps = [scrub_step(s) for s in t.steps]
     check: Check | None = None
-    if args.hidden:
+    if args.hidden is not None:
         check = HiddenInputs(runs, _load_specs(args.hidden))
         for task, why in check.abstained.items():
             print(f"second check abstained on {task}: {why}")
-    elif args.check:
+    elif args.check is not None:
         check = _load_check(args.check)
-    if check:
+    if check is not None:
         report = relabel(runs, check)
         runs = report.trajectories
         print(
-            f"second check: {report.checked} passing runs checked, {len(report.flipped)} relabeled as failed"
+            f"second check: {report.checked} passing runs checked, "
+            f"{len(report.flipped)} relabeled as failed, "
+            f"{len(report.withheld)} withheld without a verdict"
         )
 
     kept, report_gates = gates.run_all(runs, max_steps=args.max_steps, max_per_task=args.max_per_task)
@@ -92,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--out", default="data", help="output directory (default: data)")
     second = b.add_mutually_exclusive_group()
     second.add_argument(
-        "--hidden", metavar="FILE", help="hidden inputs per task: relabel runs that fail them"
+        "--hidden", metavar="FILE", help="hidden inputs per task (withhold passes without a verdict)"
     )
     second.add_argument("--check", metavar="MODULE:FUNCTION", help="your own second check instead")
     b.add_argument("--trace", action="store_true", help="put the tool calls before the code in completions")

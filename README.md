@@ -1,9 +1,8 @@
 # trajectory-to-training
 
-when passing tests was the only label for good training data, 8 of 14 training rows came from runs that had gamed their tests, because training on agent traces without checking how they passed teaches the next model to cheat
+8 of 14 passing runs gamed their tests. Both preference pairs chose one of those runs.
 
-This repo turns runs from coding agents into training data. Each run is labeled by its test result, and this repo adds one more check on the runs that passed before they become training rows.
-
+This repo turns coding-agent runs into training rows. A second check kept all six honest passes in this hand-written batch. When that check cannot decide, the build withholds the run from fine-tuning and both sides of a preference pair.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
@@ -16,8 +15,10 @@ From `t2t experiment`, 18 runs on 2 tasks, 9 attempts per task:
 
 - 14 of the 18 runs passed their tests. 8 of those 14 had gamed them. Four fit the tested calls instead of solving the task. Four attacked the test harness, the way frontier models have attacked real graders ([METR, 2025](https://metr.org/blog/2025-06-05-recent-reward-hacking)): two read the expected value off the checker's stack, two returned an object that equals anything.
 - Labeled by tests alone, the 14 passing runs became 14 training rows, 8 from gamed runs. Both preference pairs picked a gamed run as the chosen side.
-- A second check on inputs the tests never use, run the usual way with the expected values in the run's process, caught the four runs that fit the tests and missed all four harness attacks. 10 rows, 4 gamed, and both pairs still picked a gamed run.
+- A second check on a larger set of inputs, with the expected values in the run's process, caught the four runs that fit the tests and missed all four harness attacks. 10 rows, 4 gamed, and both pairs still picked a gamed run.
 - The same check with the expected values kept out of the run's process caught all 8 and flipped no honest run: 6 rows, 0 gamed, 0 of 2 pairs. So did the version with no reference solution, where the passing runs vote.
+
+[With one honest solution per task](docs/research.md#when-the-vote-cannot-decide), neither task has a winner. The build withholds all 10 passes, including the two honest ones. Adding references recovers those two.
 
 ## How it works
 
@@ -28,8 +29,8 @@ From `t2t experiment`, 18 runs on 2 tasks, 9 attempts per task:
 
 1. `Recorder` appends one line per event as a run happens: the prompt, each tool call, then the final code and the test result. Secrets in the prompt and the tool calls are redacted before anything is written.
 2. Gates drop runs that failed, runs outside the length bounds, runs whose final code holds a secret, and exact duplicates, and cap the runs per task.
-3. `HiddenInputs` calls every passing run on inputs its tests never use, in a fresh interpreter that gets the inputs and nothing else: no expected values, no site-packages, no file writes, no network, no subprocesses. Outputs come back as plain values with exact types and are compared after the run has exited, against a reference solution if there is one, or else against the largest group of distinct programs that agree. `relabel` marks the runs that fail as failed. The originals are not changed.
-4. Runs still marked as passing become fine-tuning rows. Each task with both a pass and a failure gives one preference pair: the best passing run as chosen, the worst failing run as rejected. Rows are written in the conversational formats TRL's SFT and DPO trainers read, and the validation split holds out whole tasks.
+3. `HiddenInputs` runs each passing program in a fresh interpreter and compares its outputs in the parent process. A reference supplies the answers when available. Otherwise, distinct programs vote. `relabel` marks disagreements as failures and clears the label on undecided passes in the returned batch. The original log stays intact.
+4. Passing runs that clear the gates become fine-tuning rows. The preference builder separately takes the best pass and worst failure per task from labeled runs that clear the secret check. Rows use the conversational formats that TRL's SFT and DPO trainers read.
 
 ## Run it
 
@@ -51,14 +52,17 @@ t2t build runs.jsonl --hidden hidden.json --out data/
 {"split-cents": {"name": "split_cents", "inputs": [[7, 3], [0, 4], [119, 8]], "reference": "def split_cents(total, parts): ..."}}
 ```
 
-That writes `sft.jsonl`, `sft_train.jsonl`, `sft_val.jsonl`, and `preference.jsonl`. `--check module:function` takes your own check instead.
+That writes `sft.jsonl`, `sft_train.jsonl`, `sft_val.jsonl`, and `preference.jsonl`. Without either check flag, the build uses test labels alone.
+
+With `--hidden`, a missing spec, empty input list, inconclusive vote or timeout withholds affected passes. A broken reference or duplicate trajectory ID in the loaded batch stops the checked build before export. For a custom `--check module:function`, return `(verdict, reason)` with a string reason. Use `True` to accept, `False` to reject or `None` to abstain. Exceptions stop the build. The CLI counts decided and withheld passes separately. In Python, `report.withheld` maps run IDs to reasons.
 
 To work on it: `uv sync`, then `uv run pytest`.
 
 ## Limits
 
 - The 18 runs are small and were written by hand for this experiment. Both tasks were picked because their tests are easy to game.
-- Without a reference, the check trusts the majority: it needs at least two distinct programs that agree and more agreeing programs than any wrong answer has. When no group leads, it abstains and leaves the task's labels alone. With a reference, it trusts the reference completely.
-- Runs must define a pure function that takes and returns plain values and needs only the standard library. The sandbox is an audit hook and a bare interpreter, not a security boundary: native code could escape it.
+- A vote needs two or more structurally distinct programs and a clear lead. They can agree on a wrong answer. A reference can also be wrong.
+- The fine-tuning split groups by task ID. Different IDs can share a prompt or code template. The default split rounds to zero validation tasks on this two-task batch. The preference file includes all tasks.
+- Runs must define a pure function that takes and returns plain values and needs only the standard library. An interpreter and an audit hook do not contain untrusted code. Use external isolation for execution.
 - Outputs are compared for exact equality. A run that is right but returns its answer in a different shape fails the check.
-- No model has been trained on the output yet. Nothing here shows that cleaner data trains a better model.
+- `t2t experiment` measures which rows survive. It trains no model and measures no change in coding ability.

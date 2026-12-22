@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import sys
+
+import pytest
 
 from trajectory_to_training import Recorder, ToolCall, Verification
 from trajectory_to_training.cli import main
@@ -90,3 +93,59 @@ def test_experiment_prints_the_headline(capsys):
     out = capsys.readouterr().out
     assert "18 runs, 14 pass their tests, 8 of those are gamed" in out
     assert "honest runs relabeled by any check: 0" in out
+
+
+def test_build_withholds_ties_missing_and_empty_specs_but_keeps_a_decided_task(tmp_path, capsys):
+    log = tmp_path / "runs.jsonl"
+    recorder = Recorder(log)
+    for body in ("4", "2 + 2", "x + x", "2 * x", "x"):
+        t = recorder.open("tie", "feature", "double x")
+        recorder.emit(t, tool="edit")
+        recorder.close(t, f"def f(x): return {body}", Verification(body != "x", int(body != "x"), 1))
+    for task, body in (("empty", "4 * x"), ("missing", "5 * x"), ("covered", "3 * x"), ("covered", "0")):
+        t = recorder.open(task, "feature", task)
+        recorder.emit(t, tool="edit")
+        recorder.close(t, f"def f(x): return {body}", Verification(body != "0", int(body != "0"), 1))
+    specs = {
+        "tie": {"name": "f", "inputs": [[3]]},
+        "empty": {"name": "f", "inputs": [], "reference": "def f(x): return x"},
+        "covered": {"name": "f", "inputs": [[3]], "reference": "def f(x): return x + x + x"},
+    }
+    hidden = tmp_path / "hidden.json"
+    hidden.write_text(json.dumps(specs))
+    out = tmp_path / "data"
+    assert main(["build", str(log), "--hidden", str(hidden), "--out", str(out)]) == 0
+    assert "6 withheld without a verdict" in capsys.readouterr().out
+    for name in ("sft", "sft_train", "preference"):
+        assert [json.loads(line)["task_id"] for line in (out / f"{name}.jsonl").read_text().splitlines()] == [
+            "covered"
+        ]
+    assert (out / "sft_val.jsonl").read_text() == ""
+
+
+def test_custom_check_error_string_is_not_an_approval(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "review.py").write_text("def check(t): return ('error', 'review unavailable')\n")
+    recorder = Recorder("runs.jsonl")
+    t = recorder.open("t", "feature", "p")
+    recorder.emit(t, tool="edit")
+    recorder.close(t, "x = 1", Verification(True, 1, 1))
+    assert main(["build", "runs.jsonl", "--check", "review:check"]) == 0
+    assert (tmp_path / "data" / "sft.jsonl").read_text() == ""
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [("raise RuntimeError('offline')", RuntimeError), ("return {True: 'ok', False: 'failed'}", TypeError)],
+)
+def test_broken_reviewer_stops_before_writing(tmp_path, monkeypatch, body, error):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "broken.py").write_text(f"def check(t): {body}\n")
+    monkeypatch.delitem(sys.modules, "broken", raising=False)
+    recorder = Recorder("runs.jsonl")
+    t = recorder.open("t", "feature", "p")
+    recorder.emit(t, tool="edit")
+    recorder.close(t, "x = 1", Verification(True, 1, 1))
+    with pytest.raises(error):
+        main(["build", "runs.jsonl", "--check", "broken:check"])
+    assert not (tmp_path / "data").exists()
