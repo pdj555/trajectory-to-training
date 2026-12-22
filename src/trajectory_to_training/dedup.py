@@ -46,6 +46,15 @@ def structural_key(t: Trajectory) -> str:
     except (SyntaxError, ValueError):
         return "exact:" + t.code_hash()
     for node in ast.walk(tree):
+        # These bindings are stored as strings, so visit_Name never sees them.
+        if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            node.name = "_"
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            node.rest = "_"
+        elif isinstance(node, ast.alias) and node.asname:
+            node.asname = "_"  # Keep the actual import target.
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            node.names = ["_"] * len(node.names)
         body = getattr(node, "body", None)
         if (
             isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))

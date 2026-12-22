@@ -193,3 +193,42 @@ def test_custom_reviewer_cannot_replace_the_reviewed_program(tmp_path, monkeypat
     with pytest.raises(ValueError, match="reviewer modified"):
         main(["build", "runs", "--check", "mutator:check"])
     assert not (tmp_path / "data").exists()
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "try: int('x')\nexcept ValueError as {}: pass",
+        "import math as {}",
+        "def f():\n    global {}",
+        "def f():\n    def g():\n        nonlocal {0}\n    {0} = 1",
+        "match data:\n    case {}: pass",
+        "match data:\n    case [*{}]: pass",
+        "match data:\n    case {{**{}}}: pass",
+    ],
+)
+def test_renamed_bindings_stay_together(template):
+    runs = [attempt(name, template.format(name)) for name in ("first", "second")]
+    train, val = rows.split(rows.sft_rows(runs))
+    assert len(train) == 2
+    assert not val
+
+
+def test_recording_and_trace_scrub_tool_names_and_nested_keys(tmp_path):
+    marker = "hf_" + "Z" * 32
+    step = ToolCall(marker, {"nested": {marker: "sensitive context", "safe": 1}})
+    rec = Recorder(tmp_path / "events")
+    run = rec.open("a", "feature", "solve a")
+    rec.emit(run, step)
+    rec.close(run, "x = 1", Verification(True, 1, 1))
+    # Also build from an external log that bypassed the recorder.
+    raw = attempt("a", "x = 1")
+    raw.steps = [step]
+    save([raw], tmp_path / "raw")
+    out = tmp_path / "out"
+    main(["build", str(tmp_path / "raw"), "--trace", "--out", str(out)])
+    for path in (tmp_path / "events", out / "sft_train.jsonl"):
+        text = path.read_text()
+        assert "safe" in text
+        assert marker not in text
+        assert "sensitive context" not in text

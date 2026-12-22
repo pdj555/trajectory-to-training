@@ -123,3 +123,12 @@ def test_review_abstention_never_becomes_a_rejection():
     assert report.withheld == {unknown.trajectory_id: "inconclusive"}
     assert not preference_rows(report.trajectories)
     assert [r["trajectory_id"] for r in sft_rows(report.trajectories)] == [good.trajectory_id]
+
+
+def test_renamed_exception_handlers_cannot_create_a_second_vote():
+    runs = [
+        run(f"def f(x):\n    try: return int(x)\n    except ValueError as {name}: return 0")
+        for name in ("err", "exc")
+    ]
+    check = HiddenInputs(runs, {"t": Spec("f", [("3",), ("none",)])})
+    assert set(relabel(runs, check).withheld) == {r.trajectory_id for r in runs}
