@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import platform
+from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -53,17 +54,17 @@ def receipt(data: bytes, runs: list[Trajectory], reviewer: dict, report: Relabel
     for t in runs:
         label = t.verification.passed if t.verification else None
         decision = "unlabeled" if label is None else "tests_pass" if label else "tests_fail"
-        if report and t.passed:
-            if t.trajectory_id in report.withheld:
-                decision = "withheld"
-            elif t.trajectory_id in report.flipped:
-                decision = "rejected"
-            else:
-                decision = "accepted"
+        source = "none" if label is None else "tests"
+        if report and t.trajectory_id in report.withheld:
+            decision, source = "withheld", "none"
+        elif report and t.passed:
+            decision = "rejected" if t.trajectory_id in report.flipped else "accepted"
+            source = report.sources[t.trajectory_id]
         decisions[t.trajectory_id] = {
             "task_id": t.task_id,
             "code_sha256": digest(t.final_code.encode()),
             "decision": decision,
+            "source": source,
         }
     return {
         "version": 1,
@@ -72,6 +73,8 @@ def receipt(data: bytes, runs: list[Trajectory], reviewer: dict, report: Relabel
         "runs_sha256": digest(data),
         "reviewer": reviewer,
         "decisions": decisions,
+        "decision_counts": Counter(d["decision"] for d in decisions.values()),
+        "source_counts": Counter(d["source"] for d in decisions.values()),
     }
 
 

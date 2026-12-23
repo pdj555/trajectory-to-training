@@ -132,3 +132,15 @@ def test_renamed_exception_handlers_cannot_create_a_second_vote():
     ]
     check = HiddenInputs(runs, {"t": Spec("f", [("3",), ("none",)])})
     assert set(relabel(runs, check).withheld) == {r.trajectory_id for r in runs}
+
+
+def test_require_reference_skips_uncovered_programs(monkeypatch):
+    runs = [run(RIGHT, "missing"), run(ALSO_RIGHT, "empty"), run(WRONG, "vote")]
+
+    def unexpected_call(*args):
+        pytest.fail("uncovered code should not run")
+
+    monkeypatch.setattr("trajectory_to_training.check.call", unexpected_call)
+    check = HiddenInputs(runs, {"empty": Spec("f", [], RIGHT), "vote": SPEC}, require_reference=True)
+    assert check.abstained == {"missing": "missing spec", "empty": "no hidden inputs", "vote": "no reference"}
+    assert len(relabel(runs, check).withheld) == 3

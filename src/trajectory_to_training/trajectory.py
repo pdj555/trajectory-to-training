@@ -105,11 +105,20 @@ def load(path: str | Path) -> list[Trajectory]:
     return from_jsonl(Path(path).read_bytes())
 
 
-def from_jsonl(data: bytes) -> list[Trajectory]:
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject ambiguous JSON without printing field names or values."""
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def from_jsonl(data: bytes, *, unique_keys: bool = False) -> list[Trajectory]:
     """Parse the same snapshot that the build fingerprints."""
     from .recorder import Recorder
 
-    records = [json.loads(line) for line in data.splitlines() if line.strip()]
+    hook = unique_object if unique_keys else None
+    records = [json.loads(line, object_pairs_hook=hook) for line in data.splitlines() if line.strip()]
     if any("event" in record for record in records):
         return Recorder.fold(records)
     return [Trajectory.from_dict(record) for record in records]

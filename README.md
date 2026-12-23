@@ -46,15 +46,25 @@ On your own runs, recorded with `Recorder` or saved as one trajectory per line:
 t2t build runs.jsonl --hidden hidden.json --out data/
 ```
 
-`hidden.json` gives each task the function its runs define and inputs its tests never use. A reference solution is optional:
+`hidden.json` gives each task the function its runs define and inputs its tests never use. By default, passing programs vote when the reference is missing.
 
 ```json
-{"split-cents": {"name": "split_cents", "inputs": [[7, 3], [0, 4], [119, 8]], "reference": "def split_cents(total, parts): ..."}}
+{"split-cents": {"name": "split_cents", "inputs": [[7, 3], [0, 4], [119, 8]], "reference": "def split_cents(total, parts): return [total // parts + (i < total % parts) for i in range(parts)]"}}
 ```
+
+Two programs can agree on the same mistake. To require a reference comparison for every completion and both sides of every pair, run
+
+```bash
+t2t build runs.jsonl --hidden hidden.json --require-reference --out checked/
+```
+
+This skips tasks without a reference or hidden inputs. Only a recorded pass with usable outputs can match or disagree with the reference. A disagreement can supply a rejected example. Recorded failures and runs that raise or return unsupported values are withheld. This can leave fewer pairs or no rows at all. The flag requires `--hidden` and cannot be combined with `--check`.
+
+In this mode, duplicate JSON keys in the run log or hidden file stop the build. Give each call its own argument list. For one string argument use `[["ab"]]`. For a call without arguments use `[[]]`.
 
 Use a fresh output directory. The build refuses to replace existing files or publish an empty batch. Without either check flag it uses recorded test labels alone.
 
-With `--hidden`, a missing spec, empty input list, inconclusive vote or timeout withholds affected passes. A broken reference or duplicate trajectory ID in the loaded batch stops the checked build before export. For a custom `--check module:function`, use a Python function with available source. Leave the run unchanged and return `(verdict, reason)` with a string reason. Use `True` to accept, `False` to reject or `None` to abstain. Exceptions stop the build. The CLI counts decided and withheld passes separately. In Python, `report.withheld` maps run IDs to reasons.
+With `--hidden`, a missing spec, empty input list, inconclusive vote or timeout withholds affected passes. A broken reference or duplicate trajectory ID in the loaded batch stops the checked build before export. For a custom `--check module:function`, use a Python function with available source. Leave the run unchanged and return `(verdict, reason)` with a string reason. Use `True` to accept, `False` to reject or `None` to abstain. Exceptions stop the build. The CLI counts decided passes and withheld runs separately. In Python, `report.withheld` maps run IDs to reasons.
 
 ## Which files should I train on?
 
@@ -71,7 +81,9 @@ Set the same `task_family` on related trajectory records or pass it to `Recorder
 
 `--val` targets a fraction of families (default 0.2). With a positive fraction, each format gets training and validation data when it has at least two independent families. A single family stays in training. Check counts before evaluating.
 
-`manifest.json` records the split by task, each run's decision, build options, Python version and SHA-256 digests of the package sources, run log, reviewer inputs or custom function, final programs and output files. Keep the original inputs for replay. A missing run ID on a plain trajectory line is derived from its contents. Duplicate IDs stop the build. No input file is rewritten.
+`manifest.json` records each decision and its source (`reference`, `vote`, `tests`, `custom`, `candidate_error` or `none`). `decision_counts` and `source_counts` count runs before filtering and pairing. Use `files` for exported row counts. For hidden checks, `reviewer.require_reference` records the policy.
+
+The manifest also records the split by task, build options, Python version and SHA-256 digests of the package sources, run log, reviewer inputs or custom function, final programs and output files. Keep the original inputs for replay. A missing run ID on a plain trajectory line is derived from its contents. Duplicate IDs stop the build. No input file is rewritten.
 
 To work on it, run `uv sync`, then `uv run pytest`.
 

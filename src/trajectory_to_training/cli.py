@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import experiment, export, gates, rows
 from .check import Check, HiddenInputs, Spec, relabel
-from .trajectory import from_jsonl
+from .trajectory import from_jsonl, unique_object
 
 
 def _load_check(spec: str) -> Check:
@@ -34,13 +34,16 @@ def _load_check(spec: str) -> Check:
     return getattr(importlib.import_module(module_name), attr)
 
 
-def _load_specs(path: str, data: bytes) -> dict[str, Spec]:
-    raw = json.loads(data)
+def _load_specs(path: str, data: bytes, *, strict: bool = False) -> dict[str, Spec]:
+    raw = json.loads(data, object_pairs_hook=unique_object if strict else None)
     try:
-        return {
-            task: Spec(s["name"], [tuple(a) for a in s["inputs"]], s.get("reference"))
-            for task, s in raw.items()
-        }
+        specs = {}
+        for task, s in raw.items():
+            inputs = s["inputs"]
+            if strict and (not isinstance(inputs, list) or not all(isinstance(a, list) for a in inputs)):
+                raise TypeError("invalid argument lists")
+            specs[task] = Spec(s["name"], [tuple(a) for a in inputs], s.get("reference"))
+        return specs
     except (AttributeError, KeyError, TypeError) as e:
         raise SystemExit(f"{path}: each task wants a name and a list of input lists ({e!r})") from None
 
@@ -52,15 +55,20 @@ def build(args: argparse.Namespace) -> int:
     if not 0 <= args.val < 1:
         raise SystemExit("--val must be in [0, 1)")
     data = Path(args.runs).read_bytes()
-    original = runs = from_jsonl(data)
+    original = runs = from_jsonl(data, unique_keys=args.require_reference)
     export.prepare(runs)
     report = None
     reviewer = {"mode": "tests"}
     check: Check | None = None
     if args.hidden is not None:
         hidden = Path(args.hidden).read_bytes()
-        reviewer = {"mode": "hidden", "spec_sha256": export.digest(hidden)}
-        check = HiddenInputs(runs, _load_specs(args.hidden, hidden))
+        reviewer = {
+            "mode": "hidden",
+            "spec_sha256": export.digest(hidden),
+            "require_reference": args.require_reference,
+        }
+        specs = _load_specs(args.hidden, hidden, strict=args.require_reference)
+        check = HiddenInputs(runs, specs, require_reference=args.require_reference)
         for task, why in check.abstained.items():
             print(f"second check abstained on {task}: {why}")
     elif args.check is not None:
@@ -120,6 +128,11 @@ def main(argv: list[str] | None = None) -> int:
         "--hidden", metavar="FILE", help="hidden inputs per task (withhold passes without a verdict)"
     )
     second.add_argument("--check", metavar="MODULE:FUNCTION", help="your own second check instead")
+    b.add_argument(
+        "--require-reference",
+        action="store_true",
+        help="with --hidden, use only reference comparisons for completions and both sides of pairs",
+    )
     b.add_argument("--trace", action="store_true", help="put the tool calls before the code in completions")
     b.add_argument(
         "--val", type=float, default=0.2, help="target fraction of families held out (default: 0.2)"
@@ -132,4 +145,6 @@ def main(argv: list[str] | None = None) -> int:
     e.set_defaults(run=lambda _: experiment.main())
 
     args = parser.parse_args(argv)
+    if args.command == "build" and args.require_reference and args.hidden is None:
+        b.error("--require-reference requires --hidden")
     return args.run(args)

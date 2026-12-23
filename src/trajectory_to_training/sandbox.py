@@ -73,7 +73,11 @@ def main():
         if t is list or t is tuple:
             return [encode(x) for x in v]
         if t is dict and all(type(k) is str for k in v):
-            return {k: encode(x) for k, x in v.items()}
+            obj = {k: encode(x) for k, x in v.items()}
+            # Escape both the nonfinite number tag and the escape tag itself.
+            if len(obj) == 1 and ("__float__" in obj or "__dict__" in obj):
+                return {"__dict__": obj}
+            return obj
         error = "unsupported return type"
         return {"__unencodable__": t.__name__}
 
