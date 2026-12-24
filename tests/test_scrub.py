@@ -157,3 +157,10 @@ def test_a_planted_secret_never_survives_whatever_surrounds_it(kind, before, aft
 def test_scrubbing_is_idempotent(text):
     once = scrub_text(text)
     assert scrub_text(once) == once
+
+
+@pytest.mark.parametrize("name", ["API_KEY", "PASSWORD", "TOKEN", "SECRET"])
+def test_unprefixed_environment_assignment(name):
+    value = f"{name}={F * 5}"
+    assert find(value)
+    assert scrub_text(value) == f"{name}={REDACTED}"

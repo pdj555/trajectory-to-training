@@ -82,7 +82,7 @@ def test_preference_pairs_need_a_pass_and_a_failure_on_one_task():
 
 
 def test_split_never_puts_one_task_on_both_sides():
-    batch = [run(task=f"task-{i % 10}", code=f"x = {i}") for i in range(50)]
+    batch = [run(task=f"task-{i % 10}", prompt=f"return {i % 10}", code=f"x = {i}") for i in range(50)]
     train, val = rows.split(rows.sft_rows(batch), val_fraction=0.2)
     assert len(train) + len(val) == 50
     assert {r["task_id"] for r in train}.isdisjoint({r["task_id"] for r in val})

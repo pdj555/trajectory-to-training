@@ -103,3 +103,13 @@ def test_same_is_exact():
     assert not same(1, True)
     assert not same(1, 1.0)
     assert not same({"__float__": "nan"}, 0.0)
+
+
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan"])
+def test_nonfinite_numbers_are_distinct_from_plain_dicts(value):
+    marker = {"__float__": value}
+    values = outputs("def f(x): return [x]", [(marker,), ({"__dict__": marker},)])
+    number = outputs(f"def f(x): return [float('{value}')]")
+    assert not same(number[0], values[0])
+    assert not same(values[0], values[1])
+    assert same(number, outputs(f"def f(x): return [float('{value}')]"))

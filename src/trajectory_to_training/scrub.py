@@ -39,7 +39,7 @@ _TOKENS: dict[str, re.Pattern[str]] = {
 
 # Values recognizable by where they sit. Group 1 is kept, group 2 is the secret.
 _ENV_NAME = (
-    r"[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_KEY|"
+    r"(?:[A-Z][A-Z0-9_]*)?(?:SECRET|TOKEN|PASSWORD|PASSWD|PASSPHRASE|API_?KEY|ACCESS_KEY|"
     r"PRIVATE_KEY|SECRET_KEY|CREDENTIALS?)\d*"
 )
 _PLACED: dict[str, re.Pattern[str]] = {
@@ -113,16 +113,18 @@ def scrub_value(value: Any, key: str = "") -> Any:
     if isinstance(value, str):
         return scrub_text(value)
     if isinstance(value, dict):
-        return {k: scrub_value(v, str(k)) for k, v in value.items()}
+        # Drop the entire entry if the key itself contains a credential.
+        # Renaming several keys to the same placeholder would lose their identity.
+        return {k: scrub_value(v, str(k)) for k, v in value.items() if not find(str(k))}
     if isinstance(value, (list, tuple)):
         return [scrub_value(v) for v in value]
     return value
 
 
 def scrub_step(step: ToolCall) -> ToolCall:
-    """A copy of ``step`` with its arguments and observation scrubbed."""
+    """A copy of ``step`` with the tool name, arguments and observation scrubbed."""
     return ToolCall(
-        tool=step.tool,
+        tool=scrub_text(step.tool),
         arguments=scrub_value(step.arguments),
         observation=scrub_text(step.observation),
         latency_ms=step.latency_ms,

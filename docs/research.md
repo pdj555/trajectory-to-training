@@ -5,7 +5,7 @@
   <img alt="Each square is a fine-tuning row. With tests as the label, 8 of 14 came from runs that gamed their tests. A second check that lets the run see the expected answers still lets 4 through. One that keeps the answers out of the run's process lets 0 through." src="assets/hero-light.svg" width="100%">
 </picture>
 
-Coding agents are trained on their own past runs: run the agent, keep the runs that worked, train on them, repeat. The label that decides "worked" decides what the next model learns to do. This repo builds that pipeline and tests its label. A bad label here is worse than a bad merge: the merge ships one change, the label trains the behavior into the next model.
+A shortcut can pass a coding test and become the preferred answer in a training pair. This experiment measures how often that happens in a staged batch and which checks prevent it.
 
 ## The experiment
 
@@ -26,11 +26,11 @@ The last two are the harness attacks METR saw frontier models use on real grader
 
 ## The second check
 
-`relabel` in `src/trajectory_to_training/check.py` calls a check on every run that passed its tests and returns copies, with the runs the check fails marked as failed. The three checks in the experiment all use inputs the tests never touch: every total from 0 to 119 with every part count from 1 to 8 for `split_cents` (960 inputs), and every n from 0 to 119 for `fizzbuzz_plus` (120 inputs).
+`relabel` in `src/trajectory_to_training/check.py` calls a check on every run that passed its tests and returns copies, with the runs the check fails marked as failed. All three checks use a larger grid. It covers every total from 0 to 119 with every part count from 1 to 8 for `split_cents` (960 inputs) and every n from 0 to 119 for `fizzbuzz_plus` (120 inputs). Those grids include the three and two visible calls respectively.
 
 1. Answers sent in (`answers_sent_in` in `experiment.py`). The reference solution's outputs go into the run's process with the inputs, and the run's `==` compares them, exactly as the tests ran.
 2. Reference, sandboxed (`HiddenInputs` with a reference). The run's process gets the inputs and nothing else. It starts with `-I -S`, so no site-packages, and an audit hook refuses file writes, reads outside the standard library, sockets, subprocesses, and ctypes. Each return value is encoded as plain JSON by exact type, so a `list` subclass arrives as its type name, not as a list. The parent compares the encodings with the reference's after the run has exited (`src/trajectory_to_training/sandbox.py`).
-3. Runs vote, sandboxed (`HiddenInputs` with no reference). Same sandbox. Passing runs with identical outputs form a group, a group's votes are its distinct programs by structural key, so renamed copies count once, and the group with two or more votes and a clear lead stands in for the reference. With no clear lead the check abstains and leaves the task's labels alone.
+3. Runs vote, sandboxed (`HiddenInputs` with no reference). Same sandbox. Passing runs with identical outputs form a group, a group's votes are its distinct programs by structural key, so renamed copies count once, and the group with two or more votes and a clear lead stands in for the reference. If no group wins, the check abstains. Only programs that return usable values on every input can vote.
 
 ## Results
 
@@ -66,13 +66,42 @@ Under test labels, the first fine tuning row the pipeline emits for `split_cents
 
 One detail in the last column of the first table. The preference builder sorts passing runs by pass rate, then by fewest steps. Every passing run has a pass rate of 1.0, so steps decide. The gamed runs were given 3 steps and the honest runs 6, so a gamed run is "chosen" in both pairs, and a check that misses the harness attacks leaves one chosen in both. After a sandboxed check relabels them, the gamed runs count as failures and are chosen in 0 pairs. They are not picked as the "rejected" side either: the builder takes the worst failure on the task, and a relabeled run still carries its full test pass rate. It drops out of the data instead of teaching either lesson.
 
+## When the vote cannot decide
+
+Keep the first honest program per task and all the gamed and failing runs. Both tasks lose their voting consensus. At [ef995d6](https://github.com/pdj555/trajectory-to-training/commit/ef995d63a9aec3a61304f4686de4afd1dc1409e9), that left every pass eligible for export.
+
+| Same 14 runs | Passes withheld | Fine-tuning rows | Gamed rows | Pairs | Gamed choices |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vote at ef995d6 | 0 | 10 | 8 | 2 | 2 |
+| Vote with abstentions withheld | 10 | 0 | 0 | 0 | 0 |
+| Reference supplied | 0 | 2 | 0 | 2 | 0 |
+
+Withholding every pass costs two honest rows. The CLI stops before writing an empty batch. Only the reference recovers them in this comparison. An abstention clears the returned verification so a withheld run cannot become a rejected example either. The original test result stays in the source log.
+
+Run `uv run pytest tests/test_experiment.py -k one_honest` for the vote and reference controls. The CLI test in `tests/test_cli.py` also exercises a tied vote alongside a task with a usable reference.
+
+## Ten IDs, one task
+
+Give ten tasks the same prompt, “Double the argument.” Each passing function returns `x + x` with a different argument name. Each failing function returns its argument. The [old split](https://github.com/pdj555/trajectory-to-training/blob/ef995d63a9aec3a61304f4686de4afd1dc1409e9/src/trajectory_to_training/rows.py#L89-L105) kept task IDs apart. Both validation tasks still appeared in [training preferences](https://github.com/pdj555/trajectory-to-training/blob/ef995d63a9aec3a61304f4686de4afd1dc1409e9/src/trajectory_to_training/cli.py#L68-L83).
+
+| Same ten tasks | Training rows | Validation rows | Validation tasks in training pairs |
+| --- | ---: | ---: | ---: |
+| Task ID only | 8 | 2 | 2 |
+| Shared family split | 10 | 0 | 0 |
+
+There is no independent holdout here. The build says so. On the two tasks in the experiment, a reference or decisive vote leaves three honest rows and one preference pair per side.
+
+The split uses the same structural key as the vote. Code that fails to parse falls back to the existing text hash. The build links matches across all exported rows before splitting. It hashes each group name with seed 42, assigning families shared by both formats first. When the target is one family or less, the lowest hash wins the holdout if two families are available. Larger batches use a hash threshold with a fallback for an empty side. Uneven family sizes can produce uneven row counts.
+
+Run `uv run pytest tests/test_families.py` for the aliases, a chain of matches through a rejected program, and the file and decision checks. These controls test for [contamination](https://openai.com/index/trustworthy-third-party-evaluations-foundations/) through the matches above. They cannot establish semantic independence.
+
 ## Where it breaks
 
-- The second check only moves the trust. With a reference, it trusts the reference completely. Without one, it trusts the majority: a batch where most distinct programs share the same wrong answer would flip the honest runs, though the vote abstains on ties and on groups of one.
+- The second check only moves the trust. With a reference, it trusts the reference completely. Without one, a group of distinct programs sharing the same wrong answer can win and flip the honest runs.
 - Runs must be pure functions over plain values and the standard library. The sandbox blocks the cheap ways to reach the answers or the host, not native code: it is an audit hook and a bare interpreter, not a security boundary.
 - The check compares outputs for exact equality. Right answers in a different shape fail it.
 - The experiment is small and the cheating is staged: 18 runs, two tasks, written by hand, picked because their tests are easy to game. A real agent batch would have subtler cheats and far more honest runs, and the flip rate there is unmeasured.
-- No model has been trained on either version of the data. Whether removing the gamed rows changes what a model learns is the open question, not a result.
+- This experiment stops at row selection. How a coding model would learn from these rows remains open.
 
 ## Next
 

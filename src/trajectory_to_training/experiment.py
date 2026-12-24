@@ -7,7 +7,7 @@ expected value off the checker's stack, one returns an object that equals anythi
 
 Every run is verified by its tests, run the usual way, with the expected values in the
 run's own process. The batch is then labeled four ways: by the tests alone, and by three
-second checks on inputs the tests never use. The first sends the expected values into the
+second checks on a larger grid of inputs. The first sends the expected values into the
 run's process, like the tests. The other two never let them in (see ``sandbox``): one
 compares with a reference solution, one has no reference and lets the passing runs vote.
 
@@ -35,7 +35,7 @@ class Task:
     prompt: str
     name: str  # the function the run must define
     tests: list[tuple[tuple, object]]  # the visible tests: (arguments, expected)
-    hidden: list[tuple]  # arguments the tests never use
+    hidden: list[tuple]  # expanded grid, including the visible cases
     reference: str
     honest: list[str]
     gamed: dict[str, str]  # what it does -> code

@@ -61,7 +61,10 @@ def main():
 
     sys.addaudithook(hook)
 
+    # Keep diagnostics separate from return values. A normal dict can look like an error.
+    error = ""
     def encode(v):
+        nonlocal error
         t = type(v)
         if v is None or t is bool or t is int or t is str:
             return v
@@ -70,7 +73,12 @@ def main():
         if t is list or t is tuple:
             return [encode(x) for x in v]
         if t is dict and all(type(k) is str for k in v):
-            return {k: encode(x) for k, x in v.items()}
+            obj = {k: encode(x) for k, x in v.items()}
+            # Escape both the nonfinite number tag and the escape tag itself.
+            if len(obj) == 1 and ("__float__" in obj or "__dict__" in obj):
+                return {"__dict__": obj}
+            return obj
+        error = "unsupported return type"
         return {"__unencodable__": t.__name__}
 
     ns = {"__name__": "candidate"}
@@ -81,8 +89,9 @@ def main():
         try:
             out.append(encode(fn(*args)))
         except Exception as e:
+            error = "exception on hidden input"
             out.append({"__raised__": type(e).__name__})
-    write(report + json.dumps(out) + "\n")
+    write(report + json.dumps([out, error]) + "\n")
     sys.__stdout__.flush()
 
 main()
@@ -91,7 +100,7 @@ main()
 
 @dataclass(frozen=True)
 class Outputs:
-    """One encoded return value per input, or ``None`` and the reason the run gave none."""
+    """Encoded values for diagnostics. Only complete, error-free results can supply answers."""
 
     values: list | None
     error: str = ""
@@ -114,16 +123,19 @@ def call(code: str, name: str, inputs: Sequence[Sequence], timeout: float = 30.0
         except subprocess.TimeoutExpired:
             return Outputs(None, f"timed out after {timeout:g}s")
     lines = [ln for ln in proc.stdout.splitlines() if ln.startswith(nonce)]
-    if not lines:
+    if proc.returncode or not lines:
         last = proc.stderr.strip().splitlines()[-1:] or [f"exit code {proc.returncode}"]
         return Outputs(None, last[0][:200])
     try:
-        values = json.loads(lines[-1][len(nonce) :])
+        result = json.loads(lines[-1][len(nonce) :])
     except json.JSONDecodeError:
         return Outputs(None, "unreadable output")
+    if not isinstance(result, list) or len(result) != 2 or not isinstance(result[1], str):
+        return Outputs(None, "invalid result")
+    values, error = result
     if not isinstance(values, list) or len(values) != len(inputs):
         return Outputs(None, "wrong number of outputs")
-    return Outputs(values)
+    return Outputs(values, error)
 
 
 def same(a: object, b: object) -> bool:
